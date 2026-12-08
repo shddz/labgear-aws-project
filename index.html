@@ -128,76 +128,125 @@
     </div>
   </main>
 
-  <script>
+<script>
     const AWS_LAMBDA_URL = "https://wlqzhiwzrt5s3s2e625nu2d7re0rdvyw.lambda-url.us-east-1.on.aws/";
+    const CACHE_KEY = "labgear_fallback_cache";
+
+    // Data cadangan awal jika Learner Lab sedang mati & belum ada cache
+    const DEFAULT_DEMO_DATA = [
+      {
+        id: "DEMO-101",
+        nama_mahasiswa: "Rashad Zidane Ikram",
+        nim: "2404111010065",
+        nama_alat: "Arduino Uno R3 + Sensor Kit",
+        jumlah: 1,
+        tanggal_pinjam: "2026-12-08",
+        keperluan: "Praktikum Sistem Embedded",
+        status: "Disetujui",
+        created_at: "2026-12-08T10:00:00Z"
+      },
+      {
+        id: "DEMO-102",
+        nama_mahasiswa: "Wahyu Pradana",
+        nim: "24041110100xx",
+        nama_alat: "MikroTik RouterBOARD RB941",
+        jumlah: 2,
+        tanggal_pinjam: "2026-12-09",
+        keperluan: "Simulasi Routing Jaringan",
+        status: "Menunggu Persetujuan",
+        created_at: "2026-12-09T08:30:00Z"
+      }
+    ];
 
     let currentRole = "mahasiswa";
+    let isAwsOnline = false;
     document.getElementById("tanggal_pinjam").valueAsDate = new Date();
+
+    function getLocalData() {
+      const saved = localStorage.getItem(CACHE_KEY);
+      if (!saved) {
+        localStorage.setItem(CACHE_KEY, JSON.stringify(DEFAULT_DEMO_DATA));
+        return DEFAULT_DEMO_DATA;
+      }
+      return JSON.parse(saved);
+    }
+
+    function saveLocalData(items) {
+      localStorage.setItem(CACHE_KEY, JSON.stringify(items));
+    }
 
     function switchRole() {
       currentRole = document.getElementById("role-select").value;
-      const actionCols = document.querySelectorAll(".action-col");
-      actionCols.forEach(el => {
+      document.querySelectorAll(".action-col").forEach(el => {
         if (currentRole === "asisten") el.classList.remove("hidden");
         else el.classList.add("hidden");
       });
     }
 
+    function renderTable(items) {
+      const tbody = document.getElementById("requests-table");
+      items.sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""));
+
+      document.getElementById("stat-total").textContent = items.length;
+      document.getElementById("stat-pending").textContent = items.filter(i => i.status === "Menunggu Persetujuan").length;
+      document.getElementById("stat-approved").textContent = items.filter(i => i.status === "Disetujui").length;
+
+      if (items.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="5" class="py-6 text-center text-slate-400">Belum ada data peminjaman. Silakan ajukan dari form di samping.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = items.map(item => {
+        let badgeColor = "bg-amber-100 text-amber-800";
+        if (item.status === "Disetujui") badgeColor = "bg-emerald-100 text-emerald-800";
+        if (item.status === "Ditolak") badgeColor = "bg-rose-100 text-rose-800";
+
+        return `
+          <tr class="hover:bg-slate-50">
+            <td class="py-3 px-2">
+              <div class="font-semibold">${item.nama_mahasiswa}</div>
+              <div class="text-xs text-slate-400">${item.nim} • ${item.keperluan}</div>
+            </td>
+            <td class="py-3 px-2">
+              <div class="font-medium">${item.nama_alat}</div>
+              <div class="text-xs text-slate-500">${item.jumlah} Unit</div>
+            </td>
+            <td class="py-3 px-2 text-xs text-slate-600">${item.tanggal_pinjam}</td>
+            <td class="py-3 px-2">
+              <span class="text-xs font-semibold px-2.5 py-1 rounded-full ${badgeColor}">${item.status}</span>
+            </td>
+            <td class="py-3 px-2 action-col ${currentRole === 'asisten' ? '' : 'hidden'}">
+              <div class="flex gap-1.5">
+                <button onclick="updateStatus('${item.id}', 'Disetujui')" class="bg-emerald-600 hover:bg-emerald-700 text-white text-xs px-2.5 py-1 rounded">Setujui</button>
+                <button onclick="updateStatus('${item.id}', 'Ditolak')" class="bg-rose-600 hover:bg-rose-700 text-white text-xs px-2.5 py-1 rounded">Tolak</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join("");
+    }
+
     async function loadRequests() {
       const statusBadge = document.getElementById("aws-status");
-      const tbody = document.getElementById("requests-table");
-
       try {
-        const res = await fetch(AWS_LAMBDA_URL);
-        if (!res.ok) throw new Error("Gagal terhubung ke Lambda");
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 4000);
+        const res = await fetch(AWS_LAMBDA_URL, { signal: controller.signal });
+        clearTimeout(timeoutId);
+
+        if (!res.ok) throw new Error("AWS tidak merespons");
         const items = await res.json();
 
-        statusBadge.textContent = "Terhubung: AWS Lambda + DynamoDB";
+        isAwsOnline = true;
+        saveLocalData(items);
+        statusBadge.textContent = "Live: AWS Lambda + DynamoDB";
         statusBadge.className = "text-xs px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40";
-
-        items.sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""));
-
-        document.getElementById("stat-total").textContent = items.length;
-        document.getElementById("stat-pending").textContent = items.filter(i => i.status === "Menunggu Persetujuan").length;
-        document.getElementById("stat-approved").textContent = items.filter(i => i.status === "Disetujui").length;
-
-        if (items.length === 0) {
-          tbody.innerHTML = `<tr><td colspan="5" class="py-6 text-center text-slate-400">Belum ada data peminjaman di DynamoDB. Silakan ajukan dari form di samping.</td></tr>`;
-          return;
-        }
-
-        tbody.innerHTML = items.map(item => {
-          let badgeColor = "bg-amber-100 text-amber-800";
-          if (item.status === "Disetujui") badgeColor = "bg-emerald-100 text-emerald-800";
-          if (item.status === "Ditolak") badgeColor = "bg-rose-100 text-rose-800";
-
-          return `
-            <tr class="hover:bg-slate-50">
-              <td class="py-3 px-2">
-                <div class="font-semibold">${item.nama_mahasiswa}</div>
-                <div class="text-xs text-slate-400">${item.nim} • ${item.keperluan}</div>
-              </td>
-              <td class="py-3 px-2">
-                <div class="font-medium">${item.nama_alat}</div>
-                <div class="text-xs text-slate-500">${item.jumlah} Unit</div>
-              </td>
-              <td class="py-3 px-2 text-xs text-slate-600">${item.tanggal_pinjam}</td>
-              <td class="py-3 px-2">
-                <span class="text-xs font-semibold px-2.5 py-1 rounded-full ${badgeColor}">${item.status}</span>
-              </td>
-              <td class="py-3 px-2 action-col ${currentRole === 'asisten' ? '' : 'hidden'}">
-                <div class="flex gap-1.5">
-                  <button onclick="updateStatus('${item.id}', 'Disetujui')" class="bg-emerald-600 hover:bg-emerald-700 text-white text-xs px-2.5 py-1 rounded">Setujui</button>
-                  <button onclick="updateStatus('${item.id}', 'Ditolak')" class="bg-rose-600 hover:bg-rose-700 text-white text-xs px-2.5 py-1 rounded">Tolak</button>
-                </div>
-              </td>
-            </tr>
-          `;
-        }).join("");
+        renderTable(items);
       } catch (err) {
-        statusBadge.textContent = "Mode Offline / Lab Paused";
-        statusBadge.className = "text-xs px-3 py-1 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40";
-        tbody.innerHTML = `<tr><td colspan="5" class="py-6 text-center text-rose-500 text-xs">Tidak dapat menjangkau AWS Lambda. Pastikan Function URL benar dan Learner Lab aktif.</td></tr>`;
+        isAwsOnline = false;
+        statusBadge.textContent = "Fallback Cache (Learner Lab Paused)";
+        statusBadge.className = "text-xs px-3 py-1 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40";
+        renderTable(getLocalData());
       }
     }
 
@@ -205,28 +254,38 @@
       e.preventDefault();
       const btn = document.getElementById("submit-btn");
       btn.disabled = true;
-      btn.textContent = "Mengirim ke AWS...";
+      btn.textContent = "Memproses...";
 
       const payload = {
         nama_mahasiswa: document.getElementById("nama_mahasiswa").value,
         nim: document.getElementById("nim").value,
         nama_alat: document.getElementById("nama_alat").value,
-        jumlah: document.getElementById("jumlah").value,
+        jumlah: Number(document.getElementById("jumlah").value),
         tanggal_pinjam: document.getElementById("tanggal_pinjam").value,
         keperluan: document.getElementById("keperluan").value,
       };
 
       try {
+        if (!isAwsOnline) throw new Error("Offline mode");
         await fetch(AWS_LAMBDA_URL, {
           method: "POST",
           body: JSON.stringify(payload),
         });
-        document.getElementById("borrow-form").reset();
-        document.getElementById("tanggal_pinjam").valueAsDate = new Date();
         await loadRequests();
       } catch (err) {
-        alert("Gagal mengirim data ke AWS Lambda: " + err.message);
+        // Simpan ke cache lokal jika AWS Learner Lab sedang mati
+        const current = getLocalData();
+        current.unshift({
+          id: "LOCAL-" + Date.now(),
+          ...payload,
+          status: "Menunggu Persetujuan",
+          created_at: new Date().toISOString()
+        });
+        saveLocalData(current);
+        renderTable(current);
       } finally {
+        document.getElementById("borrow-form").reset();
+        document.getElementById("tanggal_pinjam").valueAsDate = new Date();
         btn.disabled = false;
         btn.textContent = "Kirim Pengajuan ke AWS";
       }
@@ -234,6 +293,7 @@
 
     async function updateStatus(requestId, newStatus) {
       try {
+        if (!isAwsOnline) throw new Error("Offline mode");
         await fetch(AWS_LAMBDA_URL, {
           method: "POST",
           body: JSON.stringify({
@@ -244,7 +304,11 @@
         });
         await loadRequests();
       } catch (err) {
-        alert("Gagal memperbarui status: " + err.message);
+        const current = getLocalData().map(item =>
+          item.id === requestId ? { ...item, status: newStatus } : item
+        );
+        saveLocalData(current);
+        renderTable(current);
       }
     }
 
